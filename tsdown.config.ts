@@ -1,3 +1,4 @@
+import { version } from './package.json' with { type: 'json' };
 import syncEngineModule from '@hesprs/sync-engine-sdk/tsdown-plugin';
 import { defineConfig } from 'tsdown';
 
@@ -13,7 +14,7 @@ export default defineConfig({
 			description: 'Sync your vault to a GitHub repository.',
 			icon: 'github',
 			name: 'GitHub',
-			version: '0.0.1',
+			version,
 		}),
 	],
 });

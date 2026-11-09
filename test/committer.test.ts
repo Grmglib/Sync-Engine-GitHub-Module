@@ -1,9 +1,11 @@
 import FakeGitHub from './fake-github';
+import GitHubApi from '@/github/api';
 // The typed lint pass does not see that `expect(...).rejects` assertions are thenable.
 // oxlint-disable typescript/await-thenable
 import Committer, { COMMIT_MAX_CHANGES } from '@/github/committer';
 import GitHubFs from '@/github/fs';
-import { MANIFEST_PATH } from '@/github/manifest';
+import MAX_FILE_SIZE_MB from '@/github/limits';
+import { MANIFEST_PATH, serializeManifest } from '@/github/manifest';
 import gitBlobSha from '@/github/sha';
 import { testKit } from '@hesprs/sync-engine-sdk/dev';
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
@@ -24,9 +26,15 @@ afterEach(() => {
 	warn.mockRestore();
 });
 
-function createFs(maxFileSizeMb = 50) {
+function createFs() {
 	const { request } = fake;
-	return new GitHubFs({ branch: 'main', maxFileSizeMb, owner: 'octo', repo: 'notes', request });
+	return new GitHubFs({
+		branch: 'main',
+		commitMessage: 'Sync Engine: {changes} change(s)',
+		owner: 'octo',
+		repo: 'notes',
+		request,
+	});
 }
 
 function stat(key: string, mtime = 1_700_000_000_000) {
@@ -219,22 +227,43 @@ test('F7: dispose rejects pending changes', async () => {
 });
 
 test('F8: oversize files and reserved paths are rejected before any request', async () => {
-	const fs = createFs(1);
-	await expect(write(fs, 'big.bin', new Uint8Array(1024 ** 2 + 1))).rejects.toThrow(
-		'larger than 1 MB',
-	);
+	const fs = createFs();
+	const oversized = new Uint8Array(MAX_FILE_SIZE_MB * 1024 ** 2 + 1);
+	await expect(write(fs, 'big.bin', oversized)).rejects.toThrow('larger than 95 MiB');
 	await expect(
 		fs.writeStream(
 			'big.bin',
-			testKit.stream([new Uint8Array(1024 ** 2), new Uint8Array(1)]),
+			testKit.stream([oversized.subarray(0, -1), oversized.subarray(-1)]),
 			stat('big.bin'),
 		),
-	).rejects.toThrow('larger than 1 MB');
+	).rejects.toThrow('larger than 95 MiB');
 	await expect(write(fs, MANIFEST_PATH, '{}')).rejects.toThrow('not allowed');
 	await expect(fs.mkdir('.sync-engine-github/x/')).rejects.toThrow('not allowed');
 	await expect(fs.delete('.sync-engine-github/')).rejects.toThrow('not allowed');
 	await expect(fs.move('a.md', '.sync-engine-github/a.md')).rejects.toThrow('not allowed');
 	expect(fake.requestLog).toEqual([]);
+});
+
+test('writes and streams accept exactly 95 MiB without the former 50 MiB setting', async () => {
+	await fake.pushFromOtherDevice({ 'existing.md': 'old' });
+	const bytes = new Uint8Array(MAX_FILE_SIZE_MB * 1024 ** 2);
+	const sha = await gitBlobSha(bytes);
+	const upload = spyOn(GitHubApi.prototype, 'createBlob').mockImplementation((content) => {
+		fake.blobs.set(sha, content);
+		return Promise.resolve({ sha });
+	});
+	const fs = createFs();
+	try {
+		expect(await write(fs, 'large.bin', bytes)).toBe(sha);
+		expect(
+			await fs.writeStream('stream.bin', testKit.stream([bytes]), stat('stream.bin')),
+		).toBe(sha);
+		expect(fake.treeOf(fake.head ?? '').get('large.bin')).toBe(sha);
+		expect(fake.treeOf(fake.head ?? '').get('stream.bin')).toBe(sha);
+	} finally {
+		fs.dispose();
+		upload.mockRestore();
+	}
 });
 
 test('F10: a batch whose changes are all rejected makes no commit', async () => {
@@ -402,6 +431,104 @@ test('M3: text above 1 MiB goes through createBlob, text up to 1 MiB goes inline
 	expect(uid).toBe(await gitBlobSha(encoder.encode(big)));
 	expect(fake.files()['big.md']?.length).toBe(big.length);
 	expect(fake.files()['limit.md']?.length).toBe(1024 ** 2);
+});
+
+test('NFC folder and child writes cannot collide with an existing NFD file', async () => {
+	const original = 'Cafe\u0301';
+	await fake.commit({ [original]: 'keep' });
+	const fs = createFs();
+	await listKeys(fs);
+	const results = await Promise.allSettled([
+		fs.mkdir('Café/'),
+		fs.mkdir('Café/sub/'),
+		write(fs, 'Café/x.md', 'child'),
+		write(fs, 'independent.md', 'ok'),
+	]);
+	expect(results.map(({ status }) => status)).toEqual([
+		'rejected',
+		'rejected',
+		'rejected',
+		'fulfilled',
+	]);
+	for (const result of results.slice(0, 3))
+		expect(result.status === 'rejected' && String(result.reason)).toContain('conflicts');
+	expect(fake.paths()).toEqual([original, 'independent.md']);
+	expect(fake.files()[original]).toBe('keep');
+	expect(fake.manifest().folders).toEqual([]);
+	expect((await listKeys(createFs())).map(({ key }) => key)).toEqual(['Café', 'independent.md']);
+});
+
+test.each(['empty/', 'empty/nested/', 'Cafe\u0301/'])(
+	'writes and file moves cannot replace the manifest folder %s or its ancestors',
+	async (folder) => {
+		await fake.commit({
+			[MANIFEST_PATH]: serializeManifest({ files: {}, folders: [folder], version: 1 }),
+			'source.md': 'keep',
+		});
+		const head = fake.head;
+		const fs = createFs();
+		const key = folder.split('/')[0].normalize('NFC');
+		await expect(write(fs, key, 'replacement')).rejects.toThrow('conflicts');
+		await expect(fs.move('source.md', key)).rejects.toThrow('conflicts');
+		expect(fake.head).toBe(head);
+		expect(fake.paths()).toEqual(['source.md']);
+		expect(fake.manifest().folders).toEqual([folder]);
+		expect(await createFs().exists(folder.normalize('NFC'))).toBe(true);
+	},
+);
+
+test('folder moves cannot replace an empty destination child folder with a file', async () => {
+	await fake.commit({
+		[MANIFEST_PATH]: serializeManifest({ files: {}, folders: ['to/child/'], version: 1 }),
+		'from/child': 'keep',
+	});
+	const head = fake.head;
+	await expect(createFs().move('from/', 'to/')).rejects.toThrow('conflicts');
+	expect(fake.head).toBe(head);
+	expect(fake.paths()).toEqual(['from/child']);
+	expect(await createFs().exists('to/child/')).toBe(true);
+});
+
+test('a folder deleted in the same batch can be replaced by a file', async () => {
+	await fake.commit({
+		[MANIFEST_PATH]: serializeManifest({ files: {}, folders: ['empty/'], version: 1 }),
+	});
+	const fs = createFs();
+	await listKeys(fs);
+	await Promise.all([fs.delete('empty/'), write(fs, 'empty', 'replacement')]);
+	expect(fake.files().empty).toBe('replacement');
+	expect(fake.manifest().folders).toEqual([]);
+	expect((await listKeys(createFs())).map(({ key }) => key)).toEqual(['empty']);
+	expect(fake.count('POST /git/commits')).toBe(1);
+});
+
+test('invalid manifest folders that overlap real files do not block updates', async () => {
+	await fake.commit({
+		[MANIFEST_PATH]: serializeManifest({ files: {}, folders: ['a.md/'], version: 1 }),
+		'a.md': 'old',
+	});
+	await write(createFs(), 'a.md', 'new');
+	expect(fake.files()['a.md']).toBe('new');
+	expect(fake.manifest().folders).toEqual([]);
+});
+
+test('a stream with one million small chunks uploads without exceeding the argument limit', async () => {
+	await fake.commit({ 'seed.md': 'seed' });
+	const fs = createFs();
+	const bytes = new Uint8Array(1_000_000).fill(0x80);
+	const chunk = bytes.subarray(0, 1);
+	let remaining = bytes.length;
+	const source = new ReadableStream<Binary>({
+		pull(controller) {
+			if (remaining-- > 0) controller.enqueue(chunk);
+			else controller.close();
+		},
+	});
+	const uid = await fs.writeStream('fragmented.bin', source, stat('fragmented.bin'));
+	expect(uid).toBe(await gitBlobSha(bytes));
+	expect(fake.blobs.get(uid)).toEqual(bytes);
+	expect(fake.paths()).toEqual(['fragmented.bin', 'seed.md']);
+	expect(source.locked).toBe(false);
 });
 
 test('L1: an upsert whose content the head already has resolves with that SHA', async () => {

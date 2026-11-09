@@ -35,7 +35,7 @@ afterEach(() => {
 function createFs(request: Request = fake.request) {
 	return new GitHubFs({
 		branch: 'main',
-		maxFileSizeMb: 50,
+		commitMessage: 'Sync Engine: {changes} change(s)',
 		owner: 'octo',
 		repo: 'notes',
 		request,

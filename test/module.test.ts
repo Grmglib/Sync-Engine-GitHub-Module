@@ -1,9 +1,10 @@
+import FakeGitHub from './fake-github';
 // The typed lint pass does not see that `expect(...).rejects` assertions are thenable.
 // oxlint-disable typescript/await-thenable
 import GitHubFs from '@/github/fs';
 import GitHub from '@/index';
 import { testKit } from '@hesprs/sync-engine-sdk/dev';
-import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from 'bun:test';
 import type {
 	FsWrapperEntry,
 	RemoteFsEntry,
@@ -82,6 +83,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	setSystemTime();
 	warn.mockRestore();
 });
 
@@ -92,6 +94,50 @@ test('middlewares are skipped when another backend is selected', () => {
 	const fake = (() => {}) as never;
 	expect(middlewares.map(({ priority }) => priority)).toEqual([307, 309]);
 	for (const { apply } of middlewares) expect(apply(fake)).toBeUndefined();
+});
+
+test.each([
+	[undefined, 'Desktop', 'Sync Engine: Desktop - 2 change(s) - 2026-11-09 00:05:07'],
+	['Backup: {device} - {changes} change(s)', 'Desktop', 'Backup: Desktop - 2 change(s)'],
+	[
+		'Backup: {device} / {device} - {changes} / {changes}',
+		'Phone',
+		'Backup: Phone / Phone - 2 / 2',
+	],
+	['Backup: {device} {unknown}', '$& {changes}', 'Backup: $& {changes} {unknown}'],
+	['Backup: {device}', '', 'Backup:'],
+	['   ', 'Desktop', 'Sync Engine: Desktop - 2 change(s) - 2026-11-09 00:05:07'],
+	['{device}', '   ', 'Sync Engine:  - 2 change(s) - 2026-11-09 00:05:07'],
+	['{date}', '', '2026-11-09'],
+	['{time}', '', '00:05:07'],
+	[
+		'{device}: {date} {time} / {date} {time} - {changes}',
+		'Desktop',
+		'Desktop: 2026-11-09 00:05:07 / 2026-11-09 00:05:07 - 2',
+	],
+])('configured commit message %s uses device %s', async (commitMessage, deviceName, expected) => {
+	setSystemTime(new Date(2026, 10, 9, 0, 5, 7));
+	const module = createModule('github');
+	configure(module);
+	expect(module.moduleSettings.commitMessage).toBe(
+		'Sync Engine: {device} - {changes} change(s) - {date} {time}',
+	);
+	Object.assign(module.moduleSettings, { commitMessage, deviceName });
+	module.start();
+	const fake = new FakeGitHub();
+	await fake.pushFromOtherDevice({ 'existing.md': 'old' });
+	try {
+		const fs = remoteFs.instantiate(fake.request);
+		await Promise.all(
+			['a.md', 'b.md'].map((key) =>
+				fs.write(key, new TextEncoder().encode('new'), testKit.file(key)),
+			),
+		);
+		expect(fake.count('POST /git/commits')).toBe(1);
+		expect(fake.commits.get(fake.head ?? '')?.message).toBe(expected);
+	} finally {
+		module.dispose();
+	}
 });
 
 test('middlewares wrap the request when github is selected', () => {

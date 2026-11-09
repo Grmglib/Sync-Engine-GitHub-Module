@@ -1,4 +1,4 @@
-import { clampFileSizeMb, githubStorageSetting, parseOwnerInput } from '@/setting';
+import { githubStorageSetting, parseOwnerInput } from '@/setting';
 import { testKit } from '@hesprs/sync-engine-sdk/dev';
 import { expect, test } from 'bun:test';
 import type { Settings } from '@hesprs/sync-engine-sdk';
@@ -21,19 +21,6 @@ test('owner input: repository URLs fill owner and repo', () => {
 
 test('owner input: an owner-only URL fills just the owner', () => {
 	expect(parseOwnerInput('https://github.com/o')).toEqual({ owner: 'o' });
-});
-
-test('size is clamped to 1-95', () => {
-	expect(clampFileSizeMb('0', 50)).toBe(1);
-	expect(clampFileSizeMb('-5', 50)).toBe(1);
-	expect(clampFileSizeMb('500', 50)).toBe(95);
-	expect(clampFileSizeMb('42', 50)).toBe(42);
-	expect(clampFileSizeMb(10.4, 50)).toBe(10);
-});
-
-test('unparsable size keeps the fallback', () => {
-	expect(clampFileSizeMb('abc', 30)).toBe(30);
-	expect(clampFileSizeMb('', 30)).toBe(30);
 });
 
 function storageToggle(remoteFs: string, asymmetricStorage = false) {

@@ -13,8 +13,10 @@ export type GitHubTranslations = {
 	tokenDescription: string;
 	baseDirectory: string;
 	baseDirectoryDescription: string;
-	maxFileSize: string;
-	maxFileSizeDescription: string;
+	commitMessage: string;
+	commitMessageDescription: string;
+	deviceName: string;
+	deviceNameDescription: string;
 	pleaseConfigureAccount: string;
 	invalidToken: string;
 	repoNotFound: string;
@@ -32,12 +34,15 @@ export const en: GitHubTranslations = {
 	branch: 'Branch',
 	branchDescription: 'The branch to sync to. The branch must already exist.',
 	branchNotFound: 'The branch does not exist in the repository.',
-	fileTooLarge: ({ key, mb }) => `GitHub cannot upload "${key}": it is larger than ${mb} MB`,
+	commitMessage: 'Commit message',
+	commitMessageDescription:
+		'Use {device} for the device name, {changes} for the number of changes, {date} for YYYY-MM-DD and {time} for HH:mm:ss (24-hour). Date and time use the device local time when creating each commit. Leave empty to use the default message.',
+	deviceName: 'Device name',
+	deviceNameDescription:
+		'An optional name for this device, such as Desktop or Phone. Included in commit messages through {device}.',
+	fileTooLarge: ({ key, mb }) => `GitHub cannot upload "${key}": it is larger than ${mb} MiB`,
 	github: 'GitHub',
 	invalidToken: 'The token is invalid or has expired.',
-	maxFileSize: 'Maximum file size (MB)',
-	maxFileSizeDescription:
-		'Files larger than this are not uploaded. Enter a value from 1 to 95, because GitHub rejects files over 100 MB.',
 	noWriteAccess: 'The token has no write access to the repository.',
 	owner: 'Owner',
 	ownerDescription:

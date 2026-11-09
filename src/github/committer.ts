@@ -24,6 +24,7 @@ export const TREE_MAX_ENTRIES = 300;
 /** Inline content limit of one `createTree` request. */
 export const TREE_MAX_INLINE_BYTES = 8 * 1024 ** 2;
 const MAX_ATTEMPTS = 3;
+export const DEFAULT_COMMIT_MESSAGE = 'Sync Engine: {device} - {changes} change(s) - {date} {time}';
 
 const encoder = new TextEncoder();
 
@@ -41,6 +42,8 @@ export type CommitterOptions = {
 	api: GitHubApi;
 	loader: SnapshotLoader;
 	branch: string;
+	commitMessage?: string;
+	deviceName?: string;
 	/** Called once per landed commit, before any of its changes resolves. */
 	onCommit?: (result: CommitResult) => void;
 	/** Reports each landed or failed commit. */
@@ -306,7 +309,25 @@ export default class Committer {
 			({ sha: treeSha } = await api.createTree(treeSha, entries));
 		}
 		this.assertAlive();
-		const message = `Sync Engine: ${plan.accepted.size} change(s)`;
+		const { commitMessage, deviceName } = this.options;
+		const now = new Date();
+		const pad = (value: number) => String(value).padStart(2, '0');
+		const fields: Record<string, string> = {
+			'{changes}': String(plan.accepted.size),
+			'{date}': `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+			'{device}': deviceName?.trim() ?? '',
+			'{time}': `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+		};
+		const format = (template: string) =>
+			template
+				.replaceAll(
+					/\{(?:device|changes|date|time)\}/gu,
+					(placeholder) => fields[placeholder] ?? placeholder,
+				)
+				.trim();
+		const message =
+			format(commitMessage?.trim() || DEFAULT_COMMIT_MESSAGE) ||
+			format(DEFAULT_COMMIT_MESSAGE);
 		const created = await api.createCommit(message, treeSha, [headSha]);
 		this.assertAlive();
 

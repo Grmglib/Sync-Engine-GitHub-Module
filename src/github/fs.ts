@@ -1,5 +1,6 @@
 import GitHubApi from '@/github/api';
 import Committer from '@/github/committer';
+import MAX_FILE_SIZE_MB from '@/github/limits';
 import SnapshotLoader from '@/github/loader';
 import { getFileMeta, parseTime } from '@/github/manifest';
 import { isReserved, toKey, toRepoPath } from '@/github/paths';
@@ -25,7 +26,8 @@ export type GitHubFsOptions = {
 	owner: string;
 	repo: string;
 	branch: string;
-	maxFileSizeMb: number;
+	commitMessage?: string;
+	deviceName?: string;
 	request: Request;
 	/** Builds the "file too large" message; English when omitted. */
 	fileTooLarge?: (key: string, mb: number) => string;
@@ -33,9 +35,8 @@ export type GitHubFsOptions = {
 	log?: (message: string) => void;
 };
 
-/** Hard cap of the size setting, below GitHub's 100 MB file limit (Decision 9). */
-const MAX_FILE_SIZE_MB = 95;
 const MIB = 1024 ** 2;
+const MAX_FILE_BYTES = MAX_FILE_SIZE_MB * MIB;
 /**
  * Larger text goes through `createBlob`, so one oversized tree request cannot fail a whole batch
  * (Decision 8).
@@ -140,6 +141,8 @@ export default class GitHubFs implements RootFs {
 		this.committer = new Committer({
 			api: this.api,
 			branch,
+			commitMessage: options.commitMessage,
+			deviceName: options.deviceName,
 			loader: this.loader,
 			log: options.log,
 			onCommit: (result) => this.patchBase(result),
@@ -299,30 +302,19 @@ export default class GitHubFs implements RootFs {
 		});
 	}
 
-	/** The size limit in bytes: the setting, capped at 95 MB. */
-	private get maxBytes(): number {
-		const { maxFileSizeMb } = this.options;
-		const limit =
-			Number.isFinite(maxFileSizeMb) && maxFileSizeMb > 0
-				? Math.min(maxFileSizeMb, MAX_FILE_SIZE_MB)
-				: MAX_FILE_SIZE_MB;
-		return limit * MIB;
-	}
-
 	private tooLarge(key: string): Error {
-		const mb = this.maxBytes / MIB;
 		const { fileTooLarge } = this.options;
 		return new Error(
 			fileTooLarge
-				? fileTooLarge(key, mb)
-				: `GitHub cannot upload "${key}": it is larger than ${mb} MB`,
+				? fileTooLarge(key, MAX_FILE_SIZE_MB)
+				: `GitHub cannot upload "${key}": it is larger than ${MAX_FILE_SIZE_MB} MiB`,
 		);
 	}
 
 	async write(key: string, value: MaybePromise<Binary>, stat: FileStat): Promise<string> {
 		assertFileKey(key);
 		const bytes = await value;
-		if (bytes.byteLength > this.maxBytes) throw this.tooLarge(key);
+		if (bytes.byteLength > MAX_FILE_BYTES) throw this.tooLarge(key);
 		return this.upsert(key, bytes, stat);
 	}
 
@@ -340,7 +332,7 @@ export default class GitHubFs implements RootFs {
 				const { done, value: chunk } = await reader.read();
 				if (done) break;
 				size += chunk.byteLength;
-				if (size > this.maxBytes) {
+				if (size > MAX_FILE_BYTES) {
 					void reader.cancel().catch(() => {});
 					throw this.tooLarge(key);
 				}
@@ -349,7 +341,7 @@ export default class GitHubFs implements RootFs {
 		} finally {
 			reader.releaseLock();
 		}
-		return this.upsert(key, concatBinary(...chunks), stat);
+		return this.upsert(key, concatBinary(chunks), stat);
 	}
 
 	/** Reuses repository blobs and shares uploads by SHA; failures are never remembered. */

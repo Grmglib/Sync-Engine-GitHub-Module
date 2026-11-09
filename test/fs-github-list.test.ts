@@ -23,13 +23,7 @@ afterEach(() => {
 });
 
 function createFs() {
-	return new GitHubFs({
-		branch: 'main',
-		maxFileSizeMb: 50,
-		owner: 'octo',
-		repo: 'notes',
-		request: fake.request,
-	});
+	return new GitHubFs({ branch: 'main', owner: 'octo', repo: 'notes', request: fake.request });
 }
 
 function recorder(decide: (key: string) => ListOptions = () => 'advance') {

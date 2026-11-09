@@ -1,5 +1,6 @@
 import githubAuthMiddleware from '@/github/auth';
 import { checkConnection } from '@/github/check-connection';
+import { DEFAULT_COMMIT_MESSAGE } from '@/github/committer';
 import GitHubFs from '@/github/fs';
 import githubRateLimitMiddleware from '@/github/rate-limit';
 import { en } from '@/i18n';
@@ -33,7 +34,8 @@ export type GitHubSettings = {
 	/** The name of the secret in the secret storage, not the token itself. */
 	token: string;
 	baseDirectory: string;
-	maxFileSizeMb: number;
+	commitMessage: string;
+	deviceName: string;
 };
 
 export default class GitHub {
@@ -67,7 +69,8 @@ export default class GitHub {
 	readonly moduleSettings: GitHubSettings = {
 		baseDirectory: '/',
 		branch: 'main',
-		maxFileSizeMb: 50,
+		commitMessage: DEFAULT_COMMIT_MESSAGE,
+		deviceName: '',
 		owner: '',
 		repo: '',
 		token: '',
@@ -112,12 +115,13 @@ export default class GitHub {
 					return checkConnection({ branch, owner, repo }, request, translate);
 				},
 				instantiate: (request) => {
-					const { owner, repo, branch, maxFileSizeMb } = guard();
+					const { owner, repo, branch, commitMessage, deviceName } = guard();
 					const fs = new GitHubFs({
 						branch,
+						commitMessage,
+						deviceName,
 						fileTooLarge: (key, mb) => translate('fileTooLarge', { key, mb }),
 						log,
-						maxFileSizeMb,
 						owner,
 						repo,
 						// Keep getUid available for the core's migration checks, but block incompatible I/O.

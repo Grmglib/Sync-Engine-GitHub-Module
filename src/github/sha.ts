@@ -9,7 +9,7 @@ const encoder = new TextEncoder();
  */
 export default async function gitBlobSha(bytes: Binary): Promise<string> {
 	const header = encoder.encode(`blob ${bytes.byteLength}\0`);
-	const digest = await crypto.subtle.digest('SHA-1', concatBinary(header, bytes));
+	const digest = await crypto.subtle.digest('SHA-1', concatBinary([header, bytes]));
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
 		'',
 	);

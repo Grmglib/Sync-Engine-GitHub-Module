@@ -109,7 +109,7 @@ These follow the recommendations unless the owner decides otherwise.
    - A file counts as text when `new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })` decodes it and it contains no `\0` byte. Text goes as `content` in `POST /git/trees`, which costs no blob request and keeps the content-creation rate limit manageable on a first sync.
    - Every other file goes through `POST /git/blobs` (base64) when `write` is called, before it is queued, so a failure belongs to that one file.
    - **Amended after the Step 3-4 review (2026-11-08):** only text files of 1 MiB or less go inline. Larger text files also use `createBlob`, so one oversized tree request cannot fail an entire batch on every sync.
-9. **Size limit.** Setting `maxFileSizeMb`, default 50, hard cap 95.
+9. **Size limit (amended 2026-11-09).** A fixed 95 MiB upload cap protects against GitHub's 100 MiB limit. The user configures file exclusion through Sync Engine's **Max file size** setting; the module has no separate size setting, and previously saved module size settings are ignored.
    - A larger write is rejected before any network call, with a translated error.
    - `readStream` and `writeStream` buffer the whole file, because the API has no ranged reads or chunked uploads. That is acceptable under the cap.
 10. **Authentication uses a fine-grained personal access token** restricted to one repository, with "Contents: read and write" and "Metadata: read". It is stored through `SecretComponent` / `app.secretStorage`, like the WebDAV password. OAuth device flow is out of scope.
@@ -130,7 +130,7 @@ These follow the recommendations unless the owner decides otherwise.
      - aborts its waits when the module receives `syncCanceled`;
      - logs each wait to the console and to the Sync Engine log (`logSync`).
      The committer logs every commit with its change count and duration.
-13. **Settings.** `owner`, `repo`, `branch` (default `main`), `token` (secret name), `baseDirectory` (default `/`, applied with `prefixWrapper` exactly like WebDAV), and `maxFileSizeMb` (default 50). The commit message is fixed: `Sync Engine: <n> change(s)`.
+13. **Settings.** `owner`, `repo`, `branch` (default `main`), `token` (secret name), `baseDirectory` (default `/`, applied with `prefixWrapper` exactly like WebDAV), `commitMessage` (default `Sync Engine: {device} - {changes} change(s) - {date} {time}`) and `deviceName` (default empty). The message accepts `{device}`, `{changes}`, `{date}` and `{time}`. Date and time use the device's local timezone. The file size cap is internal (Decision 9).
 14. **Documents and code are in English.** Upstream requires English, and this project has no other language policy.
 15. **No AI attribution anywhere (owner decision, 2026-11-08).** Commits, co-author trailers (`Co-Authored-By`), PR descriptions, release notes and code must not name any AI agent or tool. The author is the owner's own git identity. This overrides any default attribution an agent tool would add.
 16. **Distribution through this repository's GitHub Releases (owner decision, 2026-11-08).**
@@ -231,7 +231,7 @@ Estimated cost: 1 step at top tier, 6 at mid, 2 at small, plus one top-tier revi
   - `serializeManifest(m): string`: stable key order, so unchanged manifests produce identical blobs.
   - `MANIFEST_PATH = '.sync-engine-github/manifest.json'`.
 - `src/github/snapshot.ts`: `class Snapshot`, a pure data holder with `headSha`, `treeSha`, `commitDate` (ms), `entries: Map<repoPath, { sha, size }>` (blobs only, reserved dir excluded), `folders: Set<repoPath + '/'>` (synthesized ancestors of every blob plus `manifest.folders`), and `manifest`.
-- `src/github/fs.ts`: `export default class GitHubFs implements RootFs`. Constructor `{ owner, repo, branch, maxFileSizeMb, request }`. It builds a `GitHubApi`.
+- `src/github/fs.ts`: `export default class GitHubFs implements RootFs`. Constructor `{ owner, repo, branch, commitMessage?, deviceName?, request }`. It builds a `GitHubApi`.
   - `getUid()` → `` `github~${owner}/${repo}~${branch}` ``.
   - `private async loadSnapshot(): Promise<Snapshot>`:
     - `getRef`. If that returns `undefined`, call `initializeIfEmpty()`.
@@ -276,7 +276,7 @@ Estimated cost: 1 step at top tier, 6 at mid, 2 at small, plus one top-tier revi
   - `enqueue(change): Promise<string | undefined>`. It resolves to the final blob SHA for upserts and to `undefined` otherwise.
 - `GitHubFs` mutation methods:
   - `write(key, value, stat)`:
-    - `bytes = await value`. Reject keys under `RESERVED_DIR` and sizes over `maxFileSizeMb`.
+    - `bytes = await value`. Reject keys under `RESERVED_DIR` and sizes over the fixed 95 MiB cap.
     - `sha = gitBlobSha(bytes)` (`src/github/sha.ts`, using `crypto.subtle.digest('SHA-1', …)`, lowercase hex).
     - Text (Decision 8) → `content`. Binary → `await api.createBlob(bytes)`, and assert that the returned SHA equals `sha`.
     - `meta = await stat.meta()`, keeping only `mtime` and `ctime`.
@@ -329,7 +329,7 @@ Estimated cost: 1 step at top tier, 6 at mid, 2 at small, plus one top-tier revi
   - The function never throws. Wrap it in `try` and return `toError(error)`, as upstream `webdav/src/webdav/check-connection.ts` does.
 - `src/index.ts`: `export default class GitHub`, modelled on upstream `packages/webdav/src/index.ts` minus the `migrateEndpoint` code.
   - Constructor typed with `SelectFromContext<{ translate, registerRemoteFs, app, registerRemoteFsWrapper, registerSetting, registerI18n, registerRemoteRequestMiddleware, settings, saveSettings, … }>`. It registers i18n for `en` only in v1.
-  - `moduleSettings: GitHubSettings = { owner: '', repo: '', branch: 'main', token: '', baseDirectory: '/', maxFileSizeMb: 50 }`.
+  - `moduleSettings: GitHubSettings = { owner: '', repo: '', branch: 'main', token: '', baseDirectory: '/', commitMessage: 'Sync Engine: {device} - {changes} change(s) - {date} {time}', deviceName: '' }`.
   - `start()` registers:
     - `registerRemoteFs('github', { checkConnection, instantiate: (request) => new GitHubFs({ ...guard(), request }), prettyName: () => translate('github') })`. `guard()` throws `translate('pleaseConfigureAccount')` when `owner`, `repo` or the token is empty.
     - Auth middleware at priority 307 and rate-limit middleware at priority 309. Both return `undefined` unless `this.settings.remoteFs === 'github'`. The token comes from `app.secretStorage.getSecret(this.moduleSettings.token)`.
@@ -345,14 +345,14 @@ Estimated cost: 1 step at top tier, 6 at mid, 2 at small, plus one top-tier revi
 
 ### 6. Add settings and i18n
 
-- `src/i18n.ts`: `export const en: GitHubTranslations`, with keys `github`, `owner`, `ownerDescription`, `repo`, `repoDescription`, `branch`, `branchDescription`, `token`, `tokenDescription` (names the fine-grained scopes from Decision 10), `baseDirectory`, `baseDirectoryDescription`, `maxFileSize`, `maxFileSizeDescription`, `pleaseConfigureAccount`, `invalidToken`, `repoNotFound`, `noWriteAccess`, `branchNotFound`, `fileTooLarge`. All text in sentence case.
+- `src/i18n.ts`: `export const en: GitHubTranslations`, with keys `github`, `owner`, `ownerDescription`, `repo`, `repoDescription`, `branch`, `branchDescription`, `token`, `tokenDescription` (names the fine-grained scopes from Decision 10), `baseDirectory`, `baseDirectoryDescription`, `commitMessage`, `commitMessageDescription`, `deviceName`, `deviceNameDescription`, `pleaseConfigureAccount`, `invalidToken`, `repoNotFound`, `noWriteAccess`, `branchNotFound`, `fileTooLarge`. All text in sentence case.
 - `src/setting.ts`: a copy of the structure of upstream `packages/webdav/src/setting.ts`.
   - One group headed `translate('github')`.
-  - Text inputs for owner, repo and branch, trimmed on blur. A `SecretComponent` for the token, as WebDAV does for its password. Base directory normalized with `normalizeKey(value, true) || '/'`. A number input for the maximum size, clamped to 1–95.
+  - Text inputs for owner, repo and branch, trimmed on blur. A `SecretComponent` for the token, as WebDAV does for its password. Base directory normalized with `normalizeKey(value, true) || '/'`. Text inputs for the commit message and device name. File size filtering is configured in Sync Engine.
   - Every change calls `saveSettings()`.
 - Failure modes (written before the code):
   - The user pastes `https://github.com/o/r` into the owner field → accept it, split it into owner and repo, and fill both.
-  - The user enters a size outside 1–95 → clamp it and show the clamped value.
+  - An existing installation has a saved module size setting → ignore it; use Sync Engine's size filter and the fixed upload cap.
 - Model and effort: mid (Sonnet) / low. Copies an existing pattern.
 - Done when: `bun run check` exits 0 and every `translate('<key>')` used in `src/` has a matching key in `en` (`grep -o "translate('[a-zA-Z]*')" -r src | sort -u` compared with the keys of `en`).
 
@@ -464,7 +464,7 @@ Estimated cost: 1 step at top tier, 6 at mid, 2 at small, plus one top-tier revi
 
 - A custom batch optimizer that removes the per-depth commits (the follow-up once Manual check 3 shows the commit count).
 - OAuth / GitHub App authentication, GitHub Enterprise Server base URLs, and Git LFS.
-- Ranged reads, chunked uploads, and files over 95 MB.
+- Ranged reads, chunked uploads, and files over 95 MiB.
 - Translations other than `en`.
 - Contributing the module to the upstream monorepo (Decision 1).
 - GitHub Pages or any hosting other than Releases (Decision 16).

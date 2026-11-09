@@ -1,5 +1,5 @@
 import { getFileMeta, serializeManifest } from '@/github/manifest';
-import { toKey } from '@/github/paths';
+import { ancestorsOf, toKey } from '@/github/paths';
 import type { TreeEntry } from '@/github/api';
 import type { Manifest, ManifestFileMeta } from '@/github/manifest';
 import type Snapshot from '@/github/snapshot';
@@ -63,12 +63,6 @@ type Op<G> = {
 	size: number;
 	content?: string;
 };
-
-/** Ancestor folders of a path, each with a trailing slash: `a/b/c` gives `a/` and `a/b/`. */
-function ancestorsOf(path: string): Array<string> {
-	const segments = path.split('/').filter(Boolean);
-	return segments.slice(0, -1).map((_, index) => `${segments.slice(0, index + 1).join('/')}/`);
-}
 
 /** Returns the NFC rest of `path` below `folder`, comparing NFC keys so twin folders match. */
 function below(path: string, folder: string): string | undefined {
@@ -212,9 +206,9 @@ function finalFiles<G>(head: Snapshot, paths: Map<string, Array<Op<G>>>): Set<st
 function resolveOverlaps<G extends ChangeGroup>(
 	ops: Array<Op<G>>,
 	head: Snapshot,
-	mkdirs: Array<{ group: G; path: string }>,
+	checked: Map<G, Array<Change>>,
 	rejected: Map<G, Error>,
-): Map<string, Array<Op<G>>> {
+): { paths: Map<string, Array<Op<G>>>; manifest: Manifest } {
 	for (;;) {
 		let changed = false;
 		const kill = (group: G, error: Error) => {
@@ -231,22 +225,38 @@ function resolveOverlaps<G extends ChangeGroup>(
 		}
 		if (changed) continue;
 
-		const files = finalFiles(head, paths);
+		const changes = [...checked]
+			.filter(([group]) => !rejected.has(group))
+			.flatMap(([, groupChanges]) => groupChanges);
+		const removed = [...paths]
+			.filter(([path, list]) => head.entries.has(path) && lastOf(list).remove)
+			.map(([path]) => path);
+		const final = finalFiles(head, paths);
+		const manifest = patchManifest(head, changes, final, removed);
+		// Conflict checks use unified keys; tree operations keep the original repository paths.
+		const files = new Set([...final].map((path) => toKey(path, false)));
 		const folders = new Set([...files].flatMap(ancestorsOf));
+		for (const folder of manifest.folders) {
+			const key = toKey(folder, true);
+			folders.add(key);
+			for (const parent of ancestorsOf(key)) folders.add(parent);
+		}
 		const underFile = (path: string) =>
 			ancestorsOf(path).some((folder) => files.has(folder.slice(0, -1)));
 		const conflict = (key: string) =>
 			new Error(`GitHub path conflicts with an existing file or folder: ${key}`);
 		for (const [path, list] of paths) {
-			if (lastOf(list).remove || (!folders.has(`${path}/`) && !underFile(path))) continue;
-			for (const op of list) kill(op.group, conflict(toKey(path, false)));
+			const key = toKey(path, false);
+			if (lastOf(list).remove || (!folders.has(`${key}/`) && !underFile(key))) continue;
+			for (const op of list) kill(op.group, conflict(key));
 		}
-		for (const { group, path } of mkdirs) {
-			const file = path.slice(0, -1);
-			if (!rejected.has(group) && (files.has(file) || underFile(file)))
-				kill(group, conflict(toKey(path, true)));
-		}
-		if (!changed) return paths;
+		for (const [group, groupChanges] of checked)
+			for (const change of groupChanges) {
+				if (rejected.has(group) || change.kind !== 'mkdir') continue;
+				const file = toKey(change.path, false);
+				if (files.has(file) || underFile(file)) kill(group, conflict(`${file}/`));
+			}
+		if (!changed) return { manifest, paths };
 	}
 }
 
@@ -268,7 +278,9 @@ function patchManifest(
 	removed: Array<string>,
 ): Manifest {
 	const meta = new Map(Object.entries(head.manifest.files));
-	let folders = new Set(head.manifest.folders);
+	let folders = new Set(
+		head.manifest.folders.filter((folder) => head.paths.has(toKey(folder, true))),
+	);
 	const gone: Array<string> = [];
 	const dropMeta = (path: string) => {
 		meta.delete(path);
@@ -366,13 +378,8 @@ export function planBatch<G extends ChangeGroup>(groups: Array<G>, head: Snapsho
 	}
 
 	const ops: Array<Op<G>> = [];
-	const mkdirs: Array<{ group: G; path: string }> = [];
-	for (const [group, changes] of checked) {
-		expand(group, changes, head, ops);
-		for (const change of changes)
-			if (change.kind === 'mkdir') mkdirs.push({ group, path: change.path });
-	}
-	const paths = resolveOverlaps(ops, head, mkdirs, rejected);
+	for (const [group, changes] of checked) expand(group, changes, head, ops);
+	const { paths, manifest } = resolveOverlaps(ops, head, checked, rejected);
 
 	const entries: Array<TreeEntry> = [];
 	const applied = new Map<string, AppliedEntry | undefined>();
@@ -397,17 +404,13 @@ export function planBatch<G extends ChangeGroup>(groups: Array<G>, head: Snapsho
 	}
 
 	const accepted = new Map<G, UpsertChange | undefined>();
-	const acceptedChanges: Array<Change> = [];
 	for (const [group, changes] of checked) {
 		if (rejected.has(group)) continue;
 		accepted.set(
 			group,
 			changes.find((change): change is UpsertChange => change.kind === 'upsert'),
 		);
-		acceptedChanges.push(...changes);
 	}
-	const removed = [...applied].filter(([, entry]) => !entry).map(([path]) => path);
-	const manifest = patchManifest(head, acceptedChanges, finalFiles(head, paths), removed);
 	const manifestContent = serializeManifest(manifest);
 	return {
 		accepted,

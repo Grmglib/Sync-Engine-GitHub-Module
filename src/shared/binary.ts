@@ -5,7 +5,7 @@ import type { Binary } from '@hesprs/sync-engine-sdk';
  * Concatenates the given binaries; a lone `Uint8Array` is returned as-is, so the result may alias
  * the input.
  */
-export function concatBinary(...arrays: Array<BufferSource>): Binary {
+export function concatBinary(arrays: ReadonlyArray<BufferSource>): Binary {
 	if (arrays.length === 1) {
 		const [only] = arrays;
 		if (only instanceof Uint8Array) return only as Binary;
@@ -59,7 +59,7 @@ export async function collectStreamToBinary(source: ReadableStream<Binary>): Pro
 			if (done) break;
 			chunks.push(value);
 		}
-		return concatBinary(...chunks);
+		return concatBinary(chunks);
 	} finally {
 		reader.releaseLock();
 	}

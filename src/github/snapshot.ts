@@ -1,4 +1,4 @@
-import { isReserved, toKey } from '@/github/paths';
+import { ancestorsOf, isReserved, toKey } from '@/github/paths';
 import type { TreeItem } from '@/github/api';
 import type { Manifest } from '@/github/manifest';
 
@@ -18,11 +18,6 @@ export type SnapshotLookup =
 	| { isDir: true; path: string };
 
 const SYMLINK_MODE = '120000';
-
-function ancestorsOf(path: string): Array<string> {
-	const segments = path.split('/').filter(Boolean);
-	return segments.slice(0, -1).map((_, index) => `${segments.slice(0, index + 1).join('/')}/`);
-}
 
 /**
  * An immutable view of one commit of the branch.

@@ -10,7 +10,7 @@ A Sync Engine module (`github`) that syncs an Obsidian vault to a branch of a Gi
 
 ### Limits
 
-- **Size cap.** Files larger than `maxFileSizeMb` (default 50 MB, maximum 95 MB) are not uploaded. GitHub rejects files over 100 MB.
+- **Size cap.** The module rejects uploads larger than 95 MiB as a fixed safety margin below GitHub's 100 MiB limit. Configure **Max file size** in Sync Engine to exclude large files before syncing; the module has no separate size setting. Previously saved module size settings are ignored.
 - **Text and binary files.** UTF-8 text files of 1 MiB or less are sent inline in the tree. Larger text files and all binary files are uploaded as blobs.
 - **No Git LFS.** Files are stored as regular git blobs.
 - **No ranged reads.** GitHub has no ranged reads or chunked uploads, so a stream read or write buffers the whole file.
@@ -55,9 +55,14 @@ All settings are in the **GitHub** group.
 | Branch | `main` | The branch to sync to. It must exist, unless the repository is empty. |
 | Token | empty | The name of the secret that holds the fine-grained token. Use the **Token** field to enter it. |
 | Base directory | `/` | The folder in the repository that the vault is synced to. `/` is the repository root. |
-| Maximum file size (MB) | 50 | Files larger than this are not uploaded. The value is clamped to 1 to 95. |
+| Device name | empty | An optional device label, included in commit messages through `{device}`. |
+| Commit message | `Sync Engine: {device} - {changes} change(s) - {date} {time}` | The message template for sync commits. Supports `{device}`, `{changes}`, `{date}` and `{time}` (see below). An empty message uses the default. |
 
 Use **Check connection** after filling in the settings. It checks the token, repository access, write permission and the branch.
+
+The message placeholders are `{device}` (device name), `{changes}` (number of accepted changes in the commit), `{date}` (`YYYY-MM-DD`) and `{time}` (`HH:mm:ss`, 24-hour). Date and time use the same instant in the device's local timezone when creating each commit.
+
+For example, set **Device name** to `Desktop` and **Commit message** to `Backup: {device} - {date} {time} - {changes} change(s)`. A commit with three accepted changes could have the message `Backup: Desktop - 2026-11-09 14:05:07 - 3 change(s)`. An unset device name becomes an empty string, and unknown placeholders are preserved literally. If the expanded message is empty, the default message is used. These settings apply to sync commits; the initial commit that initializes an empty repository keeps its own message.
 
 ## The manifest file
 

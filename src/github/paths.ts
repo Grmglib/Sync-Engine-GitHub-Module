@@ -2,6 +2,12 @@ import { normalizeKey } from '@/shared/path';
 
 export const RESERVED_DIR = '.sync-engine-github';
 
+/** Ancestor folders of a repository path, preserving its original Unicode form. */
+export function ancestorsOf(path: string): Array<string> {
+	const segments = path.split('/').filter(Boolean);
+	return segments.slice(0, -1).map((_, index) => `${segments.slice(0, index + 1).join('/')}/`);
+}
+
 /**
  * Converts a unified key to a repository path with no trailing slash; the root becomes an empty
  * string.

@@ -1,3 +1,4 @@
+import { DEFAULT_COMMIT_MESSAGE } from '@/github/committer';
 import { normalizeKey } from '@/shared/path';
 import { setNeedMigration, settingEntry as s } from '@hesprs/sync-engine-sdk';
 import { Notice, SecretComponent } from 'obsidian';
@@ -14,9 +15,6 @@ import type {
 } from '@hesprs/sync-engine-sdk';
 import type { App, SettingGroupItem, TextComponent } from 'obsidian';
 
-export const MIN_FILE_SIZE_MB = 1;
-export const MAX_FILE_SIZE_MB = 95;
-
 /** Splits a pasted repository URL such as `https://github.com/o/r.git` into owner and repo. */
 export function parseOwnerInput(input: string): { owner: string; repo?: string } {
 	const value = input.trim();
@@ -28,13 +26,6 @@ export function parseOwnerInput(input: string): { owner: string; repo?: string }
 	const { owner = '', repo: rawRepo } = match.groups ?? {};
 	const repo = rawRepo?.replace(/\.git$/iu, '');
 	return repo ? { owner, repo } : { owner };
-}
-
-/** Clamps the size setting to 1-95 MB; unparsable input falls back to `fallback`. */
-export function clampFileSizeMb(input: string | number, fallback: number): number {
-	const value = typeof input === 'number' ? input : Number(input.trim());
-	if (input === '' || !Number.isFinite(value)) return fallback;
-	return Math.min(MAX_FILE_SIZE_MB, Math.max(MIN_FILE_SIZE_MB, Math.round(value)));
 }
 
 /** Patches the core toggle without bypassing its migration checks for existing storage. */
@@ -192,26 +183,30 @@ export default function githubSetting(
 						);
 					},
 				})),
-				6000: s(() => ({
-					desc: translate('maxFileSizeDescription'),
-					name: translate('maxFileSize'),
+				7000: s(() => ({
+					desc: translate('deviceNameDescription'),
+					name: translate('deviceName'),
 					render: (setting) => {
-						setting.addText((text) => {
-							text.inputEl.type = 'number';
-							text.inputEl.min = String(MIN_FILE_SIZE_MB);
-							text.inputEl.max = String(MAX_FILE_SIZE_MB);
+						setting.addText((text) =>
 							bindText(
 								text,
-								() => String(settings.maxFileSizeMb),
-								(value) =>
-									String(
-										(settings.maxFileSizeMb = clampFileSizeMb(
-											value,
-											settings.maxFileSizeMb,
-										)),
-									),
-							);
-						});
+								() => settings.deviceName,
+								(value) => (settings.deviceName = value.trim()),
+							),
+						);
+					},
+				})),
+				8000: s(() => ({
+					desc: translate('commitMessageDescription'),
+					name: translate('commitMessage'),
+					render: (setting) => {
+						setting.addText((text) =>
+							bindText(
+								text.setPlaceholder(DEFAULT_COMMIT_MESSAGE),
+								() => settings.commitMessage,
+								(value) => (settings.commitMessage = value.trim()),
+							),
+						);
 					},
 				})),
 			},

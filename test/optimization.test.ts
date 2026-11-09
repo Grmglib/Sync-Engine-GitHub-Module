@@ -28,13 +28,7 @@ afterEach(() => {
 });
 
 function createFs(server = fake, repo = 'notes') {
-	return new GitHubFs({
-		branch: 'main',
-		maxFileSizeMb: 50,
-		owner: 'octo',
-		repo,
-		request: server.request,
-	});
+	return new GitHubFs({ branch: 'main', owner: 'octo', repo, request: server.request });
 }
 
 function write(fs: GitHubFs, key: string, content: string | Binary, mtime = 1_700_000_000_000) {
