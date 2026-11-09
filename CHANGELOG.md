@@ -15,3 +15,4 @@
 - Check the connection against the token, repository, write permission and branch.
 - Release `github.js` and `modules.json` through GitHub Releases.
 - Use a binary Bun lockfile so the SDK's published catalog dependency does not break installation.
+- Prevent enabling asymmetric storage for GitHub and reject incompatible remote requests while preserving the core migration checks.

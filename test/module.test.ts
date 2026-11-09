@@ -17,6 +17,7 @@ type Handler = (url: string, params?: RequestParam) => { status: number; body?: 
 
 const BASE = 'https://api.github.com/repos/octo/notes';
 const strings: Record<string, string> = {
+	asymmetricStorageUnsupported: 'asymmetric-storage-unsupported',
 	branchNotFound: 'branch-not-found',
 	github: 'GitHub',
 	invalidToken: 'invalid-token',
@@ -125,6 +126,47 @@ test('the guard throws when owner, repo or token is missing', () => {
 	}
 });
 
+test('asymmetric storage blocks connection checks and I/O but permits migration namespace checks', async () => {
+	const module = createModule('github');
+	configure(module);
+	module.start();
+	module.settings.asymmetricStorage = true;
+	let requests = 0;
+	const remoteRequest = request(() => {
+		requests++;
+		return { status: 200 };
+	});
+	expect(() => remoteFs.checkConnection(remoteRequest)).toThrow('asymmetric-storage-unsupported');
+	const fs = remoteFs.instantiate(remoteRequest);
+	expect(fs.getUid()).toBe('github~octo/notes~main');
+	await expect(fs.list('/', () => 'advance')).rejects.toThrow('asymmetric-storage-unsupported');
+	await expect(fs.write('a.md', new Uint8Array([1]), testKit.file('a.md'))).rejects.toThrow(
+		'asymmetric-storage-unsupported',
+	);
+	expect(requests).toBe(0);
+	module.dispose();
+});
+
+test('the compatibility check observes settings changed after the fs was created', async () => {
+	const module = createModule('github');
+	configure(module);
+	module.start();
+	let requests = 0;
+	const fs = remoteFs.instantiate(
+		request(() => {
+			requests++;
+			return { status: 401 };
+		}),
+	);
+	module.settings.asymmetricStorage = true;
+	await expect(fs.exists('a.md')).rejects.toThrow('asymmetric-storage-unsupported');
+	expect(requests).toBe(0);
+	module.settings.asymmetricStorage = false;
+	await expect(fs.exists('a.md')).rejects.toThrow('HTTP 401');
+	expect(requests).toBe(1);
+	module.dispose();
+});
+
 function check(handler: Handler) {
 	const module = createModule('github');
 	configure(module);
@@ -198,7 +240,7 @@ test('dispose runs the cleanups and disposes the live fs instances', () => {
 		expect(dispose).toHaveBeenCalledTimes(2);
 		expect(first).toBeInstanceOf(GitHubFs);
 		expect(second).toBeInstanceOf(GitHubFs);
-		expect(cleanupCalls).toBe(5);
+		expect(cleanupCalls).toBe(6);
 		module.dispose();
 		expect(dispose).toHaveBeenCalledTimes(2);
 	} finally {

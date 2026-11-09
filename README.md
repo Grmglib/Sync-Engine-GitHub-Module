@@ -42,6 +42,8 @@ This URL always serves the newest release, so Sync Engine can offer updates. Rep
 
 Then select **GitHub** as the remote backend.
 
+In **Features**, keep **Asymmetric storage** turned off. The GitHub module rejects attempts to enable it and blocks connection checks and remote requests while it is enabled. If a repository already uses asymmetric storage, follow Sync Engine's storage migration instructions before switching to symmetric storage; the module does not convert existing data automatically.
+
 ## Settings
 
 All settings are in the **GitHub** group.
