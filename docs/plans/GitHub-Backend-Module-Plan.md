@@ -1,6 +1,11 @@
 # GitHub Backend Module for Sync Engine
 
-Status: planned (2026-11-08). Nothing is implemented. This folder is empty except for this plan.
+Status: implemented (2026-11-08). Steps 1-9 are done, with 71 tests passing and the 7 live tests skipped for lack of a token. Not committed.
+- Deviations: Decision 12 (the module waits on rate limits itself), and the Decision 8 and 11 amendments from the Step 3-4 review. Loading and planning were split into `loader.ts` and `batch.ts`. `checkConnection` takes `translate`.
+- Pending: Manual checks 0-5, the live test against real GitHub, and the open risks below:
+  - Empty-repo detection relies on `size === 0`.
+  - `encodeBase64` uses a lot of memory on large files.
+  - A `list` that finishes after a commit may restore an older base.
 
 Goal: A Sync Engine module (`github`) that lets an Obsidian vault sync to a branch of a GitHub repository. Each sync becomes a small number of commits, and a commit is never half applied. The module must not lose data when another device pushes at the same time.
 
@@ -81,8 +86,13 @@ These follow the recommendations unless the owner decides otherwise.
    - A commit runs after a 250 ms quiet period, or when 2 s have passed since the first queued change, or at 300 changes or 8 MiB of inline content, whichever comes first.
    - Changes queued while a commit is running go into the next commit.
    - `write` resolves only after the ref update succeeds (see Starting point, `Upload.ts`).
+   - **Amended for performance (2026-11-08):** a commit now runs at, and takes at most, 2000 changes or 32 MiB of inline content (`COMMIT_MAX_*` in `committer.ts`). Each `createTree` request still carries at most 300 entries or 8 MiB (`TREE_MAX_*`), chained through `base_tree` into one commit.
    - Rejected: per-sync commits via `syncTerminated`. They would resolve `write` before durability, or block tasks until the end of the sync.
 4. **The uid is the git blob SHA-1**, computed locally as `SHA-1("blob " + byteLength + "\0" + bytes)` with `crypto.subtle`. After every commit, the new tree is re-read once, and the SHA the server reports is the uid that gets returned. A mismatch is logged and the server value wins, so records always match what `list` reports later.
+   - **Amended for performance (2026-11-08):** the module no longer reads the committed tree back.
+     - Why: on a large repository, reading the whole recursive tree after every commit dominated sync time.
+     - Evidence that it is safe: the live test (`test-results/live-github.json`) confirmed that inline content keeps the local SHA for ASCII, NFC, NFD, BOM, CRLF and no-final-newline text. Binary SHAs come from the `createBlob` response.
+     - What replaces it: the post-commit snapshot is the attempt's head patched in memory with the applied changes (`Snapshot.patched`).
 5. **Snapshot cache keyed by immutable SHAs.**
    - Every `list`, `stat` and `exists` call starts with `GET ref` (1 request).
    - The tree is reused from memory when the tree SHA has not changed, and so is the manifest blob (Decision 6).
@@ -98,6 +108,7 @@ These follow the recommendations unless the owner decides otherwise.
 8. **Text files are sent inline and binary files as blobs.**
    - A file counts as text when `new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })` decodes it and it contains no `\0` byte. Text goes as `content` in `POST /git/trees`, which costs no blob request and keeps the content-creation rate limit manageable on a first sync.
    - Every other file goes through `POST /git/blobs` (base64) when `write` is called, before it is queued, so a failure belongs to that one file.
+   - **Amended after the Step 3-4 review (2026-11-08):** only text files of 1 MiB or less go inline. Larger text files also use `createBlob`, so one oversized tree request cannot fail an entire batch on every sync.
 9. **Size limit.** Setting `maxFileSizeMb`, default 50, hard cap 95.
    - A larger write is rejected before any network call, with a translated error.
    - `readStream` and `writeStream` buffer the whole file, because the API has no ranged reads or chunked uploads. That is acceptable under the cap.
@@ -106,7 +117,19 @@ These follow the recommendations unless the owner decides otherwise.
    - At commit time, if the head moved since the snapshot, the module re-reads the new head tree.
    - For every change, the path's current SHA in the new head must equal the SHA the snapshot had, or be absent if the snapshot had it absent. A change that fails this check is rejected with `Error('Remote changed since listing: <key>')`, and the rest of the batch continues.
    - Data overwritten by a race is never lost from git history in any case.
-12. **Retrying rate limits.** A module middleware (priority 309, inside the core retry at 2000) rewrites GitHub's secondary-limit 403s into status 429, keeping `retry-after` (or computing it from `x-ratelimit-reset`). The core retry and the rate limiter then handle the backoff.
+   - **Amended after the Step 3-4 review (2026-11-08):**
+     - A folder delete carries the `{path, sha}` set the listing saw under that folder. It is rejected if the head has any other file there, or a different SHA.
+     - A delete whose file is already gone from the head succeeds (idempotent, per the `RootFs` contract).
+     - An upsert whose content already equals the head's succeeds.
+     - Folder operations match children by NFC key, so NFD/NFC twin folders are treated as one folder.
+12. **Retrying rate limits.** A module middleware (priority 309, inside the core retry at 2000) waits for GitHub's rate limits itself. It then rewrites any rate limit still active into status 429 with `retry-after`, so the core rate limiter widens its pacing.
+   - **Deviation found during execution (2026-11-08):** the upstream core retry passes `retry-after` (seconds) to Obsidian's global `sleep()`, which takes milliseconds (`packages/plugin/src/fs/middlewares/retry.ts:27`). A 60 s wait therefore becomes 60 ms, so the core retry cannot be relied on to wait.
+   - **Amended after a stalled first sync (2026-11-08):** waits were silent, multiplied by the core retry re-entering the middleware, and not cancellable, so a cancelled sync could not terminate. The middleware now:
+     - waits only up to 60 s, at most 2 times;
+     - gives up with `retry-after` ≥ 181 s, so the core retry returns at once;
+     - aborts its waits when the module receives `syncCanceled`;
+     - logs each wait to the console and to the Sync Engine log (`logSync`).
+     The committer logs every commit with its change count and duration.
 13. **Settings.** `owner`, `repo`, `branch` (default `main`), `token` (secret name), `baseDirectory` (default `/`, applied with `prefixWrapper` exactly like WebDAV), and `maxFileSizeMb` (default 50). The commit message is fixed: `Sync Engine: <n> change(s)`.
 14. **Documents and code are in English.** Upstream requires English, and this project has no other language policy.
 15. **No AI attribution anywhere (owner decision, 2026-11-08).** Commits, co-author trailers (`Co-Authored-By`), PR descriptions, release notes and code must not name any AI agent or tool. The author is the owner's own git identity. This overrides any default attribution an agent tool would add.
@@ -189,7 +212,9 @@ Estimated cost: 1 step at top tier, 6 at mid, 2 at small, plus one top-tier revi
 - `src/github/auth.ts`: `githubAuthMiddleware(request, token): Request`. Merges the headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json` (unless the caller set `Accept`) and `X-GitHub-Api-Version: 2022-11-28`, following the shape of upstream `webdav/src/webdav/auth.ts`.
 - `src/github/rate-limit.ts`: `githubRateLimitMiddleware(request): Request`.
   - Applies when the response is `403` or `429` **and** either `retry-after` is present or `x-ratelimit-remaining === '0'`.
-  - It returns `{ ...response, status: 429, headers: { ...headers, 'retry-after': String(seconds) } }`, where `seconds` = `retry-after` or `max(1, x-ratelimit-reset - now/1000)`.
+  - `seconds` = `retry-after`, or `max(1, x-ratelimit-reset - now/1000)`, or 60 when neither is usable.
+  - If `seconds <= 180`, it waits `seconds * 1000` ms with `setTimeout` and repeats the request, at most 3 waits in total. It never relies on the core retry to wait (Decision 12).
+  - When the wait would exceed 180 s, or after 3 waits, it returns `{ ...response, status: 429, headers: { ...headers, 'retry-after': String(seconds) } }`.
   - All other responses pass through untouched.
 - `src/github/paths.ts`: `toRepoPath(key)` (unified key → repo path with no trailing slash, `/` → `''`), `toKey(path, isDir)` (uses `normalizeKey`), and `RESERVED_DIR = '.sync-engine-github'`.
 - Failure modes (written before the code):
@@ -371,7 +396,12 @@ Estimated cost: 1 step at top tier, 6 at mid, 2 at small, plus one top-tier revi
   - Folders: `mkdir` of an empty folder shows up in `list` after reload. `deleteFolder` and `moveFolder` handle all children and the manifest. Subsumption rules apply.
   - Empty repo: the first `list` initializes the repo and returns `[]`. A missing branch on a non-empty repo throws `branchNotFound`.
   - Text versus binary: a UTF-8 file with a BOM goes inline with the BOM kept. A PNG goes through `createBlob`.
-  - Rate limit: the middleware turns a 403 with `retry-after: 2` into a 429 with the same header, and leaves a 403 without it unchanged.
+  - Rate limit:
+    - A 403 with `retry-after: 1` followed by a 200 → the middleware waits about 1 s and returns the 200.
+    - Four consecutive limited responses → it returns a 429 with `retry-after` after 3 waits.
+    - `retry-after: 600` → it returns a 429 immediately, without waiting.
+    - A 403 without rate-limit headers stays unchanged.
+    - Use fake timers or `retry-after: 1` so the test runs quickly.
   - checkConnection: 401, 404, no push permission, branch missing on an empty repo (OK), branch missing on a non-empty repo.
 - `test/live-github.test.ts`:
   - Skipped unless `GITHUB_TEST_TOKEN` and `GITHUB_TEST_REPO` (`owner/repo`, a throwaway private repo) are set.
