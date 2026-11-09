@@ -1,6 +1,7 @@
 import type { Snippet } from '@hesprs/sync-engine-sdk';
 
 export type GitHubTranslations = {
+	asymmetricStorageUnsupported: string;
 	github: string;
 	owner: string;
 	ownerDescription: string;
@@ -23,6 +24,8 @@ export type GitHubTranslations = {
 };
 
 export const en: GitHubTranslations = {
+	asymmetricStorageUnsupported:
+		'GitHub requires symmetric storage. Turn off Asymmetric storage in Features before syncing. If the remote was already converted, follow the storage migration instructions first.',
 	baseDirectory: 'Base directory',
 	baseDirectoryDescription:
 		'The folder in the repository that your vault will be synced to. "/" stands for the root of the repository.',

@@ -87,6 +87,8 @@ bun install
 bun run dev
 ```
 
+Keep `bun.lockb` and `bunfig.toml` in version control. The binary lockfile avoids a Bun 1.4.4 text lockfile resolution error caused by the SDK's published `obsidian: "catalog:"` dependency. Do not convert it to `bun.lock` until that issue is fixed. CI installs dependencies with `bun install --frozen-lockfile`.
+
 `bun run dev` builds `dist/github.js` without cleaning `dist/`. To try the build in a vault, link the vault's module folder to `dist/`:
 
 - macOS and Linux: `ln -s "<vault>/.obsidian/plugins/sync-engine/modules" dist`

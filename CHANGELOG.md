@@ -9,5 +9,9 @@
 - Configurable maximum file size, default 50 MB, up to 95 MB.
 - Authenticate with a fine-grained personal access token stored in Obsidian's secret storage.
 - Wait for GitHub's rate limits and retry.
+- Share concurrent snapshot reads while keeping commit checks fresh.
+- Reuse known blobs and deduplicate concurrent uploads without bypassing conflict checks.
+- Reuse the serialized manifest within each commit attempt.
 - Check the connection against the token, repository, write permission and branch.
 - Release `github.js` and `modules.json` through GitHub Releases.
+- Use a binary Bun lockfile so the SDK's published catalog dependency does not break installation.

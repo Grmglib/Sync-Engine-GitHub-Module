@@ -1,9 +1,17 @@
 import { normalizeKey } from '@/shared/path';
-import { settingEntry as s } from '@hesprs/sync-engine-sdk';
-import { SecretComponent } from 'obsidian';
+import { setNeedMigration, settingEntry as s } from '@hesprs/sync-engine-sdk';
+import { Notice, SecretComponent } from 'obsidian';
 import type { GitHubSettings } from '@';
 import type { GitHubTranslations } from '@/i18n';
-import type { CallableOrObjectTree, Translate } from '@hesprs/sync-engine-sdk';
+import type {
+	CallableOrObjectTree,
+	LabelDefinition,
+	MaybePromise,
+	SelectFromContext,
+	Settings,
+	Translate,
+	Translations,
+} from '@hesprs/sync-engine-sdk';
 import type { App, SettingGroupItem, TextComponent } from 'obsidian';
 
 export const MIN_FILE_SIZE_MB = 1;
@@ -27,6 +35,55 @@ export function clampFileSizeMb(input: string | number, fallback: number): numbe
 	const value = typeof input === 'number' ? input : Number(input.trim());
 	if (input === '' || !Number.isFinite(value)) return fallback;
 	return Math.min(MAX_FILE_SIZE_MB, Math.max(MIN_FILE_SIZE_MB, Math.round(value)));
+}
+
+/** Patches the core toggle without bypassing its migration checks for existing storage. */
+export function githubStorageSetting(
+	ctx: SelectFromContext<{
+		app: App;
+		settings: Settings;
+		translate: Translate<Translations & GitHubTranslations>;
+		saveSettings: () => Promise<void>;
+		recordStoreExists: () => MaybePromise<boolean>;
+		matchLabel: () => LabelDefinition;
+		speedLabel: () => LabelDefinition;
+	}>,
+): CallableOrObjectTree {
+	const { settings, translate, saveSettings, recordStoreExists, matchLabel, speedLabel } = ctx;
+	return {
+		1000: {
+			6000: s(() => ({
+				desc:
+					settings.remoteFs === 'github'
+						? translate('asymmetricStorageUnsupported')
+						: translate('asymmetricStorageDescription'),
+				labels: [matchLabel(), speedLabel()],
+				name: translate('asymmetricStorage'),
+				render: (setting) => {
+					setting.addToggle((toggle) =>
+						setNeedMigration(ctx, {
+							apply: (value) => {
+								if (value && settings.remoteFs === 'github') {
+									toggle.setValue(settings.asymmetricStorage);
+									new Notice(translate('asymmetricStorageUnsupported'));
+									return;
+								}
+								if (settings.asymmetricStorage === value) return;
+								settings.asymmetricStorage = value;
+								return saveSettings();
+							},
+							content: (value) => translate('asymmetricStorageMigration', value),
+							needMigration: (value) =>
+								settings.asymmetricStorage !== value &&
+								!(value && settings.remoteFs === 'github') &&
+								recordStoreExists(),
+							toggle: toggle.setValue(settings.asymmetricStorage),
+						}),
+					);
+				},
+			})),
+		},
+	};
 }
 
 export default function githubSetting(

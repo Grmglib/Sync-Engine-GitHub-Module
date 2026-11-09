@@ -3,7 +3,7 @@ import { checkConnection } from '@/github/check-connection';
 import GitHubFs from '@/github/fs';
 import githubRateLimitMiddleware from '@/github/rate-limit';
 import { en } from '@/i18n';
-import githubSetting from '@/setting';
+import githubSetting, { githubStorageSetting } from '@/setting';
 import { normalizeKey } from '@/shared/path';
 import { digOriginal, prefixWrapper } from '@hesprs/sync-engine-sdk';
 import type { GitHubTranslations } from '@/i18n';
@@ -11,6 +11,8 @@ import type {
 	Dispatch,
 	Events,
 	FsWrapperEntry,
+	LabelDefinition,
+	MaybePromise,
 	On,
 	ObsidianLanguageCode,
 	RemoteFsEntry,
@@ -52,6 +54,9 @@ export default class GitHub {
 			registerRemoteRequestMiddleware: (entry: RemoteRequestMiddlewareEntry) => () => void;
 			settings: Settings;
 			saveSettings: () => Promise<void>;
+			recordStoreExists: () => MaybePromise<boolean>;
+			matchLabel: () => LabelDefinition;
+			speedLabel: () => LabelDefinition;
 			on?: On<Events>;
 			dispatch?: Dispatch<Events>;
 		}>,
@@ -90,6 +95,10 @@ export default class GitHub {
 			for (const abort of this.waits) abort();
 		});
 		if (stopCancelled) this.cleanup.push(stopCancelled);
+		const assertCompatible = () => {
+			if (this.settings.asymmetricStorage)
+				throw new Error(translate('asymmetricStorageUnsupported'));
+		};
 		const guard = () => {
 			const { owner, repo, token } = this.moduleSettings;
 			if (!owner || !repo || !token) throw new Error(translate('pleaseConfigureAccount'));
@@ -98,6 +107,7 @@ export default class GitHub {
 		this.cleanup.push(
 			registerRemoteFs('github', {
 				checkConnection: (request) => {
+					assertCompatible();
 					const { owner, repo, branch } = guard();
 					return checkConnection({ branch, owner, repo }, request, translate);
 				},
@@ -110,7 +120,11 @@ export default class GitHub {
 						maxFileSizeMb,
 						owner,
 						repo,
-						request,
+						// Keep getUid available for the core's migration checks, but block incompatible I/O.
+						request: (url, params) => {
+							assertCompatible();
+							return request(url, params);
+						},
 					});
 					for (const ref of this.instances) if (!ref.deref()) this.instances.delete(ref);
 					this.instances.add(new WeakRef(fs));
@@ -146,6 +160,7 @@ export default class GitHub {
 				priority: 6338,
 			}),
 			registerSetting({ apply: githubSetting(this.ctx, this.moduleSettings), priority: 838 }),
+			registerSetting({ apply: githubStorageSetting(this.ctx), priority: 1001 }),
 		);
 	};
 

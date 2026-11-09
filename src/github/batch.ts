@@ -50,6 +50,8 @@ export type BatchPlan<G extends ChangeGroup> = {
 	/** The final blob of every changed path, or `undefined` once it is removed. */
 	applied: Map<string, AppliedEntry | undefined>;
 	manifest: Manifest;
+	/** Stable serialization shared by the comparison and the committed tree entry. */
+	manifestContent: string;
 	manifestChanged: boolean;
 };
 
@@ -406,12 +408,14 @@ export function planBatch<G extends ChangeGroup>(groups: Array<G>, head: Snapsho
 	}
 	const removed = [...applied].filter(([, entry]) => !entry).map(([path]) => path);
 	const manifest = patchManifest(head, acceptedChanges, finalFiles(head, paths), removed);
+	const manifestContent = serializeManifest(manifest);
 	return {
 		accepted,
 		applied,
 		entries,
 		manifest,
-		manifestChanged: serializeManifest(manifest) !== serializeManifest(head.manifest),
+		manifestChanged: manifestContent !== serializeManifest(head.manifest),
+		manifestContent,
 		rejected,
 	};
 }

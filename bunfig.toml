@@ -1,0 +1,3 @@
+[install]
+# Bun 1.4.4 cannot reload the SDK's catalog dependency from a text lockfile.
+saveTextLockfile = false

@@ -1,5 +1,5 @@
 import { planBatch } from '@/github/batch';
-import { MANIFEST_PATH, serializeManifest } from '@/github/manifest';
+import { MANIFEST_PATH } from '@/github/manifest';
 import { toKey } from '@/github/paths';
 import Snapshot from '@/github/snapshot';
 import { toError } from '@/shared/error';
@@ -295,7 +295,7 @@ export default class Committer {
 		}
 
 		const manifest: TreeEntry = {
-			content: serializeManifest(plan.manifest),
+			content: plan.manifestContent,
 			mode: '100644',
 			path: MANIFEST_PATH,
 			type: 'blob',

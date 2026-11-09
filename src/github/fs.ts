@@ -126,6 +126,10 @@ export default class GitHubFs implements RootFs {
 	private base?: Snapshot;
 	/** The first load of the base, shared by concurrent callers. */
 	private baseLoad?: Promise<Snapshot>;
+	/** Read-only callers share a load only while it is in progress. */
+	private snapshotLoad?: Promise<Snapshot>;
+	private readonly knownBlobs = new Set<string>();
+	private readonly blobUploads = new Map<string, Promise<void>>();
 	/** NFC key to former SHA of every file this fs's own commits removed since the last listing. */
 	private readonly removed = new Map<string, string>();
 
@@ -150,13 +154,28 @@ export default class GitHubFs implements RootFs {
 	/** Rejects queued changes (F7); called when the module unloads. */
 	dispose() {
 		this.committer.dispose();
+		this.knownBlobs.clear();
+		this.blobUploads.clear();
 	}
 
-	/** Reads the branch head (one request) and returns the snapshot of it. */
-	private async loadSnapshot(): Promise<Snapshot> {
+	/** Shares pending reads without caching the mutable branch ref or the committer's checks. */
+	private loadSnapshot(): Promise<Snapshot> {
+		if (this.snapshotLoad) return this.snapshotLoad;
+		const pending = this.loadLatestSnapshot().finally(() => {
+			if (this.snapshotLoad === pending) this.snapshotLoad = undefined;
+		});
+		this.snapshotLoad = pending;
+		return pending;
+	}
+
+	private async loadLatestSnapshot(): Promise<Snapshot> {
 		const headSha = await this.loader.getHead();
 		const { head } = this.committer;
 		return head?.headSha === headSha ? head : this.loader.loadAt(headSha);
+	}
+
+	private rememberBlobs(snapshot: Snapshot) {
+		for (const { sha } of snapshot.entries.values()) this.knownBlobs.add(sha);
 	}
 
 	private async getBase(): Promise<Snapshot> {
@@ -164,6 +183,7 @@ export default class GitHubFs implements RootFs {
 		// Concurrent first calls share one load, so none can replace a base a commit already patched.
 		this.baseLoad ??= this.loadSnapshot()
 			.then((snapshot) => {
+				this.rememberBlobs(snapshot);
 				this.base ??= snapshot;
 				return this.base;
 			})
@@ -175,12 +195,16 @@ export default class GitHubFs implements RootFs {
 
 	/** Applies a landed commit of this fs to the base snapshot. */
 	private patchBase({ applied, commitDate, headSha, manifest, treeSha }: CommitResult) {
+		// New readers must not join a load that started before this commit landed.
+		this.snapshotLoad = undefined;
 		const { base } = this;
 		if (!base) return;
 		for (const [path, entry] of applied) {
 			const previous = base.entries.get(path);
-			if (entry) this.removed.delete(toKey(path, false));
-			else if (previous) this.removed.set(toKey(path, false), previous.sha);
+			if (entry) {
+				this.knownBlobs.add(entry.sha);
+				this.removed.delete(toKey(path, false));
+			} else if (previous) this.removed.set(toKey(path, false), previous.sha);
 		}
 		this.base = Snapshot.patched(base, {
 			applied,
@@ -202,9 +226,14 @@ export default class GitHubFs implements RootFs {
 	}
 
 	async list(key: string, reporter: ListReporter): Promise<Array<Stat>> {
+		const base = this.base;
 		const snapshot = await this.loadSnapshot();
-		this.base = snapshot;
-		this.removed.clear();
+		this.rememberBlobs(snapshot);
+		// A listing started before a local commit must not replace the patched base.
+		if (this.base === base) {
+			this.base = snapshot;
+			this.removed.clear();
+		}
 		const root = key === '/' ? key : normalizeKey(key, true);
 		if (isReserved(root) || (root !== '/' && !snapshot.paths.has(root))) return [];
 
@@ -323,18 +352,35 @@ export default class GitHubFs implements RootFs {
 		return this.upsert(key, concatBinary(...chunks), stat);
 	}
 
-	/** Uploads binary content as a blob, then queues the file and waits for its commit. */
+	/** Reuses repository blobs and shares uploads by SHA; failures are never remembered. */
+	private uploadBlob(key: string, sha: string, bytes: Binary): Promise<void> {
+		if (this.knownBlobs.has(sha)) return Promise.resolve();
+		const existing = this.blobUploads.get(sha);
+		if (existing) return existing;
+		const pending = this.api
+			.createBlob(bytes)
+			.then((created) => {
+				if (created.sha !== sha)
+					throw new Error(
+						`GitHub blob SHA ${created.sha} for "${key}" differs from ${sha}`,
+					);
+				this.knownBlobs.add(sha);
+			})
+			.finally(() => {
+				this.blobUploads.delete(sha);
+			});
+		this.blobUploads.set(sha, pending);
+		return pending;
+	}
+
+	/** Uploads missing binary content, then queues the file and waits for its commit. */
 	private async upsert(key: string, bytes: Binary, stat: FileStat): Promise<string> {
 		const sha = await gitBlobSha(bytes);
-		const content = inlineText(bytes);
-		if (content === undefined) {
-			const created = await this.api.createBlob(bytes);
-			if (created.sha !== sha)
-				throw new Error(`GitHub blob SHA ${created.sha} for "${key}" differs from ${sha}`);
-		}
-		const meta = pickMeta(await stat.meta(), stat.mtime);
 		const found = (await this.getBase()).lookup(normalizeKey(key, false));
 		const current = found?.isDir ? undefined : found;
+		const meta = pickMeta(await stat.meta(), stat.mtime);
+		const content = inlineText(bytes);
+		if (content === undefined) await this.uploadBlob(key, sha, bytes);
 		const uid = await this.committer.enqueue({
 			content,
 			expect: current?.sha,
